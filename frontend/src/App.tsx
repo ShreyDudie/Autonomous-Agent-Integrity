@@ -1,482 +1,211 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
+import { AnimatePresence, motion } from 'framer-motion'
+import { Activity, BarChart3, Compass, Network, Wrench } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import type { NavLinkRenderProps } from 'react-router-dom'
 import 'reactflow/dist/style.css'
 
-import { AgentGrid } from './components/AgentGrid'
-import { ControlsPanel } from './components/ControlsPanel'
-import { EventLogs } from './components/EventLogs'
-import { MetricsPanel } from './components/MetricsPanel'
-import { NetworkCanvas } from './components/NetworkCanvas'
-import { PipelineStepper } from './components/PipelineStepper'
-import { PitchPanel } from './components/PitchPanel'
-import { triggerControl, WS_URL } from './lib/api'
-import type {
-  Agent,
-  LinkEdge,
-  LogEntry,
-  MessageSentEvent,
-  MetricPoint,
-  RiskUpdatedEvent,
-  SnapshotPayload,
-} from './types'
+import { useSynergyRuntime } from './hooks/useSynergyRuntime'
+import { AnalyticsPage } from './pages/AnalyticsPage'
+import { MissionControlPage } from './pages/MissionControlPage'
+import { NetworkPage } from './pages/NetworkPage'
+import { OperationsPage } from './pages/OperationsPage'
 
-const fallbackPipeline = [
-  'Input Taint Tagging',
-  'Continuous Interception',
-  'Behavior Drift Detection',
-  'Canary Validation',
-  'Contagion Monitoring',
-  'Intent Simulation',
-  'Risk Scoring',
-  'Adaptive Decision',
-  'Sandbox Execution',
-  'Quarantine',
-  'Self-Healing',
+interface NavItem {
+  to: string
+  label: string
+  hint: string
+  icon: LucideIcon
+}
+
+const navItems: NavItem[] = [
+  {
+    to: '/',
+    label: 'Mission',
+    hint: 'overview',
+    icon: Compass,
+  },
+  {
+    to: '/network',
+    label: 'Network',
+    hint: 'live graph',
+    icon: Network,
+  },
+  {
+    to: '/analytics',
+    label: 'Analytics',
+    hint: 'risk metrics',
+    icon: BarChart3,
+  },
+  {
+    to: '/operations',
+    label: 'Operations',
+    hint: 'command playbook',
+    icon: Wrench,
+  },
 ]
 
-const eventToStage: Record<string, number> = {
-  taint_detected: 0,
-  drift_detected: 2,
-  canary_triggered: 3,
-  message_sent: 4,
-  risk_updated: 6,
-  agent_quarantined: 9,
-  agent_recovered: 10,
-}
-
-interface EventStats {
-  messages: number
-  taintEvents: number
-  driftEvents: number
-  canaryEvents: number
-  quarantines: number
-  recoveries: number
-  blockedActions: number
-  spreadEvents: number
-  fairnessAllows: number
-}
-
-const initialEventStats: EventStats = {
-  messages: 0,
-  taintEvents: 0,
-  driftEvents: 0,
-  canaryEvents: 0,
-  quarantines: 0,
-  recoveries: 0,
-  blockedActions: 0,
-  spreadEvents: 0,
-  fairnessAllows: 0,
+const viewMeta: Record<string, { title: string; subtitle: string }> = {
+  '/': {
+    title: 'Mission Control',
+    subtitle: 'Launch, inject, and monitor end-to-end integrity defenses from one control surface.',
+  },
+  '/network': {
+    title: 'Network Observatory',
+    subtitle: 'Track taint propagation, quarantine pivots, and link-level spread in real time.',
+  },
+  '/analytics': {
+    title: 'Analytics Lab',
+    subtitle: 'Inspect risk fusion telemetry, trend lines, and containment performance metrics.',
+  },
+  '/operations': {
+    title: 'Operations Deck',
+    subtitle: 'Drive the incident runbook and evaluate runtime response latency as events unfold.',
+  },
 }
 
 function App() {
-  const [agents, setAgents] = useState<Agent[]>([])
-  const [edges, setEdges] = useState<LinkEdge[]>([])
-  const [logs, setLogs] = useState<LogEntry[]>([])
-  const [metrics, setMetrics] = useState<MetricPoint[]>([])
-  const [pipeline, setPipeline] = useState<string[]>(fallbackPipeline)
-  const [activeStep, setActiveStep] = useState(0)
-  const [running, setRunning] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [hotEdges, setHotEdges] = useState<Set<string>>(new Set())
-  const [eventStats, setEventStats] = useState<EventStats>(initialEventStats)
-  const [demoPhase, setDemoPhase] = useState('Manual operation mode')
-  const [detectionLatencyMs, setDetectionLatencyMs] = useState<number | null>(null)
-  const [containmentLatencyMs, setContainmentLatencyMs] = useState<number | null>(null)
-  const tickRef = useRef(0)
-  const attackStartedAtRef = useRef<number | null>(null)
-  const detectionLatencyRef = useRef<number | null>(null)
-  const containmentLatencyRef = useRef<number | null>(null)
-
-  const markFirstDetection = (eventTime: number) => {
-    if (attackStartedAtRef.current === null || detectionLatencyRef.current !== null) {
-      return
-    }
-    const value = Math.max(0, (eventTime - attackStartedAtRef.current) * 1000)
-    detectionLatencyRef.current = value
-    setDetectionLatencyMs(value)
-  }
-
-  const appendLog = (entry: Omit<LogEntry, 'id'>) => {
-    setLogs((prev) => {
-      const next: LogEntry = {
-        ...entry,
-        id: prev.length === 0 ? 1 : prev[prev.length - 1].id + 1,
-      }
-      return [...prev.slice(-179), next]
-    })
-  }
-
-  const updateAgent = (updatedAgent: Agent) => {
-    setAgents((prev) => {
-      const found = prev.find((agent) => agent.id === updatedAgent.id)
-      if (!found) {
-        return [...prev, updatedAgent]
-      }
-      return prev.map((agent) => (agent.id === updatedAgent.id ? updatedAgent : agent))
-    })
-  }
-
-  useEffect(() => {
-    const socket = new WebSocket(WS_URL)
-
-    socket.onopen = () => {
-      appendLog({
-        level: 'success',
-        text: 'Connected to SYNERGY runtime stream.',
-        timestamp: Date.now() / 1000,
-      })
-      socket.send('sync')
-    }
-
-    socket.onmessage = (event) => {
-      const payload = JSON.parse(event.data) as Record<string, unknown>
-      const type = String(payload.type ?? '')
-
-      if (type in eventToStage) {
-        setActiveStep(eventToStage[type])
-      }
-
-      if (type === 'snapshot') {
-        const snapshot = payload as unknown as SnapshotPayload
-        setAgents(snapshot.agents)
-        setEdges(snapshot.edges)
-        setPipeline(snapshot.pipeline)
-        setRunning(snapshot.running)
-        return
-      }
-
-      if (type === 'system_state') {
-        setRunning(Boolean(payload.running))
-        return
-      }
-
-      if (type === 'agent_update') {
-        updateAgent(payload.agent as Agent)
-        return
-      }
-
-      if (type === 'message_sent') {
-        const msg = payload as unknown as MessageSentEvent
-        const eventTime = Number(payload.timestamp ?? Date.now() / 1000)
-        const edgeId = `${msg.source}->${msg.target}`
-        setEventStats((prev) => ({
-          ...prev,
-          messages: prev.messages + 1,
-          blockedActions: prev.blockedActions + (msg.blocked ? 1 : 0),
-          spreadEvents: prev.spreadEvents + (msg.spread ? 1 : 0),
-        }))
-        if (msg.tainted || msg.spread) {
-          setHotEdges((prev) => new Set(prev).add(edgeId))
-          setTimeout(() => {
-            setHotEdges((prev) => {
-              const next = new Set(prev)
-              next.delete(edgeId)
-              return next
-            })
-          }, 2200)
-        }
-        markFirstDetection(eventTime)
-        return
-      }
-
-      if (type === 'taint_detected') {
-        const eventTime = Number(payload.timestamp ?? Date.now() / 1000)
-        setEventStats((prev) => ({ ...prev, taintEvents: prev.taintEvents + 1 }))
-        if (String(payload.source ?? '') === 'prompt_injection' && attackStartedAtRef.current === null) {
-          attackStartedAtRef.current = eventTime
-        }
-        markFirstDetection(eventTime)
-        return
-      }
-
-      if (type === 'drift_detected') {
-        const eventTime = Number(payload.timestamp ?? Date.now() / 1000)
-        setEventStats((prev) => ({ ...prev, driftEvents: prev.driftEvents + 1 }))
-        markFirstDetection(eventTime)
-        return
-      }
-
-      if (type === 'canary_triggered') {
-        const eventTime = Number(payload.timestamp ?? Date.now() / 1000)
-        setEventStats((prev) => ({ ...prev, canaryEvents: prev.canaryEvents + 1 }))
-        markFirstDetection(eventTime)
-        return
-      }
-
-      if (type === 'agent_quarantined') {
-        const eventTime = Number(payload.timestamp ?? Date.now() / 1000)
-        setEventStats((prev) => ({ ...prev, quarantines: prev.quarantines + 1 }))
-        if (attackStartedAtRef.current !== null && containmentLatencyRef.current === null) {
-          const value = Math.max(0, (eventTime - attackStartedAtRef.current) * 1000)
-          containmentLatencyRef.current = value
-          setContainmentLatencyMs(value)
-        }
-        return
-      }
-
-      if (type === 'agent_recovered') {
-        setEventStats((prev) => ({ ...prev, recoveries: prev.recoveries + 1 }))
-        return
-      }
-
-      if (type === 'demo_phase') {
-        const phase = String(payload.phase ?? 'Live phase')
-        const index = Number(payload.index ?? 0)
-        const total = Number(payload.total ?? 0)
-        setDemoPhase(`Phase ${index}/${total}: ${phase}`)
-        return
-      }
-
-      if (type === 'risk_updated') {
-        const riskPayload = payload as unknown as RiskUpdatedEvent
-        setAgents((prev) =>
-          prev.map((agent) =>
-            agent.id === riskPayload.agent_id
-              ? {
-                  ...agent,
-                  risk: riskPayload.risk,
-                  trust: riskPayload.trust,
-                  status: riskPayload.status,
-                  allow_despite_risk: riskPayload.allowed_despite_risk,
-                }
-              : agent,
-          ),
-        )
-        return
-      }
-
-      if (type === 'log') {
-        const level = String(payload.level ?? 'info') as LogEntry['level']
-        const text = String(payload.text ?? '')
-        if (text.includes('Fairness engine allowed')) {
-          setEventStats((prev) => ({ ...prev, fairnessAllows: prev.fairnessAllows + 1 }))
-        }
-        appendLog({
-          level,
-          text,
-          timestamp: Number(payload.timestamp ?? Date.now() / 1000),
-        })
-      }
-    }
-
-    socket.onclose = () => {
-      appendLog({
-        level: 'warning',
-        text: 'WebSocket disconnected from backend.',
-        timestamp: Date.now() / 1000,
-      })
-    }
-
-    return () => socket.close()
-  }, [])
-
-  useEffect(() => {
-    if (!running) {
-      return
-    }
-
-    const interval = setInterval(() => {
-      setActiveStep((prev) => (prev + 1) % pipeline.length)
-    }, 1400)
-
-    return () => clearInterval(interval)
-  }, [pipeline.length, running])
-
-  useEffect(() => {
-    if (!running || agents.length === 0) {
-      return
-    }
-
-    const interval = setInterval(() => {
-      tickRef.current += 1
-      const avgTrust = agents.reduce((acc, agent) => acc + agent.trust, 0) / agents.length
-      const avgRisk = agents.reduce((acc, agent) => acc + agent.risk, 0) / agents.length
-      const quarantined = agents.filter((agent) => agent.status === 'QUARANTINED').length
-
-      setMetrics((prev) => [
-        ...prev.slice(-39),
-        {
-          tick: tickRef.current,
-          avgTrust: Number(avgTrust.toFixed(3)),
-          avgRisk: Number(avgRisk.toFixed(3)),
-          quarantined,
-        },
-      ])
-    }, 1300)
-
-    return () => clearInterval(interval)
-  }, [agents, running])
-
-  const statusCounts = useMemo(() => {
-    return {
-      healthy: agents.filter((a) => a.status === 'HEALTHY').length,
-      flagged: agents.filter((a) => a.status === 'FLAGGED').length,
-      quarantined: agents.filter((a) => a.status === 'QUARANTINED').length,
-    }
-  }, [agents])
-
-  const avgTrust = useMemo(() => {
-    if (agents.length === 0) {
-      return 0
-    }
-    return agents.reduce((acc, agent) => acc + agent.trust, 0) / agents.length
-  }, [agents])
-
-  const threatPosture = useMemo(() => {
-    const score = 1 - avgTrust
-    if (score > 0.72 || statusCounts.quarantined > 1) {
-      return { label: 'Critical', color: 'text-neonRed', width: '82%' }
-    }
-    if (score > 0.45 || statusCounts.flagged > 0) {
-      return { label: 'Elevated', color: 'text-neonAmber', width: '58%' }
-    }
-    return { label: 'Stable', color: 'text-neonGreen', width: '30%' }
-  }, [avgTrust, statusCounts.flagged, statusCounts.quarantined])
-
-  const runControl = async (action: string, label: string) => {
-    setBusy(true)
-    try {
-      await triggerControl(action)
-      appendLog({
-        level: 'info',
-        text: `${label} command issued.`,
-        timestamp: Date.now() / 1000,
-      })
-      if (action === 'reset') {
-        setMetrics([])
-        setEventStats(initialEventStats)
-        setDemoPhase('Manual operation mode')
-        setDetectionLatencyMs(null)
-        setContainmentLatencyMs(null)
-        detectionLatencyRef.current = null
-        containmentLatencyRef.current = null
-        attackStartedAtRef.current = null
-        tickRef.current = 0
-      }
-      if (action === 'inject-attack') {
-        attackStartedAtRef.current = Date.now() / 1000
-        setDetectionLatencyMs(null)
-        setContainmentLatencyMs(null)
-        detectionLatencyRef.current = null
-        containmentLatencyRef.current = null
-      }
-      if (action === 'run-demo') {
-        setDemoPhase('Guided demo queued')
-        setDetectionLatencyMs(null)
-        setContainmentLatencyMs(null)
-        detectionLatencyRef.current = null
-        containmentLatencyRef.current = null
-        attackStartedAtRef.current = null
-      }
-    } catch {
-      appendLog({
-        level: 'critical',
-        text: `${label} command failed.`,
-        timestamp: Date.now() / 1000,
-      })
-    } finally {
-      setBusy(false)
-    }
-  }
+  const runtime = useSynergyRuntime()
+  const location = useLocation()
+  const activeView = viewMeta[location.pathname] ?? viewMeta['/']
 
   return (
-    <div className="app-shell relative min-h-screen bg-cyberBg px-4 py-4 text-slate-100 lg:px-6">
-      <div className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(circle_at_20%_20%,rgba(56,189,248,0.14),transparent_40%),radial-gradient(circle_at_80%_0%,rgba(244,63,94,0.18),transparent_36%),radial-gradient(circle_at_50%_90%,rgba(34,197,94,0.12),transparent_34%)]" />
+    <div className="app-shell page-shell relative min-h-screen px-4 py-5 text-slate-100 lg:px-8">
+      <div className="ambient-orb ambient-orb-left" />
+      <div className="ambient-orb ambient-orb-right" />
 
       <motion.header
-        initial={{ opacity: 0, y: -20 }}
+        initial={{ opacity: 0, y: -18 }}
         animate={{ opacity: 1, y: 0 }}
-        className="mb-4 rounded-xl border border-slate-800 bg-slate-900/70 p-4 shadow-glow"
+        className="hero-panel"
       >
-        <p className="font-terminal text-xs uppercase tracking-[0.32em] text-neonBlue">SYNERGY Platform</p>
-        <div className="mt-2 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <h1 className="font-cyber text-2xl text-slate-50 lg:text-3xl">Runtime Integrity Enforcement for Autonomous Agent Networks</h1>
-            <p className="mt-2 text-sm text-slate-300">
-              Live simulation of prompt injection, taint spread, trust collapse, quarantine, and autonomous recovery.
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2 text-[10px] uppercase tracking-[0.16em] text-slate-300">
-              <span className="rounded-full border border-neonBlue/50 bg-neonBlue/10 px-3 py-1">No Trust Boundary Mode</span>
-              <span className="rounded-full border border-neonAmber/50 bg-neonAmber/10 px-3 py-1">Realtime Interception</span>
-              <span className="rounded-full border border-neonGreen/50 bg-neonGreen/10 px-3 py-1">Autonomous Recovery Loop</span>
+        <div className="max-w-3xl">
+          <p className="font-terminal text-xs uppercase tracking-[0.35em] text-neonBlue/90">SYNERGY Platform</p>
+          <h1 className="mt-3 font-cyber text-3xl leading-tight text-slate-50 lg:text-4xl">
+            Autonomous Agent Runtime Command Deck
+          </h1>
+          <p className="mt-3 max-w-2xl text-sm text-slate-300 lg:text-base">
+            A multi-room incident cockpit for validating taint interception, drift detection, canary routing, and
+            adaptive quarantine in one continuous simulation.
+          </p>
+
+          <div className="mt-4 flex flex-wrap gap-2 text-[10px] uppercase tracking-[0.16em] text-slate-300">
+            <span className="rounded-full border border-neonBlue/50 bg-neonBlue/10 px-3 py-1">No Trust Boundary</span>
+            <span className="rounded-full border border-neonAmber/50 bg-neonAmber/10 px-3 py-1">Realtime Interceptors</span>
+            <span className="rounded-full border border-neonGreen/50 bg-neonGreen/10 px-3 py-1">Self-Healing Loop</span>
+          </div>
+        </div>
+
+        <div className="w-full max-w-md space-y-3">
+          <div className="grid grid-cols-3 gap-2 text-center text-xs">
+            <StatusCard label="Healthy" value={runtime.statusCounts.healthy} tone="text-neonGreen" />
+            <StatusCard label="Flagged" value={runtime.statusCounts.flagged} tone="text-neonAmber" />
+            <StatusCard label="Quarantine" value={runtime.statusCounts.quarantined} tone="text-neonRed" />
+          </div>
+
+          <div className="rounded-xl border border-slate-700/70 bg-slate-950/70 p-3">
+            <div className="mb-2 flex items-center justify-between text-[10px] uppercase tracking-[0.18em] text-slate-400">
+              <span>Threat Posture</span>
+              <span className={runtime.threatPosture.textClass}>{runtime.threatPosture.label}</span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-800">
+              <div
+                className={`h-2 rounded-full transition-all duration-700 ${runtime.threatPosture.meterClass}`}
+                style={{ width: runtime.threatPosture.meterWidth }}
+              />
             </div>
           </div>
-          <div className="space-y-2">
-            <div className="grid grid-cols-3 gap-2 text-center text-xs">
-              <Stat label="Healthy" value={statusCounts.healthy} color="text-neonGreen" />
-              <Stat label="Flagged" value={statusCounts.flagged} color="text-neonAmber" />
-              <Stat label="Quarantine" value={statusCounts.quarantined} color="text-neonRed" />
-            </div>
-            <div className="rounded-md border border-slate-700/80 bg-slate-950/60 p-2">
-              <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-[0.16em]">
-                <span className="text-slate-400">Threat Posture</span>
-                <span className={threatPosture.color}>{threatPosture.label}</span>
-              </div>
-              <div className="h-2 rounded-full bg-slate-800">
-                <div
-                  className={`h-2 rounded-full transition-all duration-700 ${
-                    threatPosture.label === 'Critical'
-                      ? 'bg-neonRed'
-                      : threatPosture.label === 'Elevated'
-                        ? 'bg-neonAmber'
-                        : 'bg-neonGreen'
-                  }`}
-                  style={{ width: threatPosture.width }}
-                />
-              </div>
-            </div>
+
+          <div className="rounded-xl border border-slate-700/70 bg-slate-950/70 px-3 py-2">
+            <p className="inline-flex items-center gap-2 text-[10px] uppercase tracking-[0.16em] text-slate-400">
+              <Activity size={12} className={runtime.running ? 'text-neonGreen' : 'text-neonAmber'} />
+              Runtime State
+            </p>
+            <p className="mt-1 font-cyber text-base text-slate-100">
+              {runtime.running ? 'Simulation running' : 'Awaiting operator command'}
+            </p>
           </div>
         </div>
       </motion.header>
 
-      <PipelineStepper steps={pipeline} activeStep={activeStep} />
+      <section className="mt-4 rounded-2xl border border-slate-800/85 bg-slate-950/55 p-4 shadow-[0_16px_40px_rgba(2,6,23,0.45)]">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+          <div>
+            <p className="text-[10px] uppercase tracking-[0.2em] text-slate-500">Current View</p>
+            <h2 className="mt-1 font-cyber text-2xl text-slate-100">{activeView.title}</h2>
+            <p className="mt-1 max-w-2xl text-sm text-slate-400">{activeView.subtitle}</p>
+          </div>
 
-      <main className="mt-3 grid grid-cols-1 gap-3 xl:grid-cols-12">
-        <div className="xl:col-span-3">
-          <AgentGrid agents={agents} />
+          <nav className="route-nav">
+            {navItems.map((item) => (
+              <RouteLink key={item.to} item={item} />
+            ))}
+          </nav>
         </div>
+      </section>
 
-        <div className="xl:col-span-6">
-          <NetworkCanvas agents={agents} edges={edges} hotEdges={hotEdges} />
-          <EventLogs logs={logs} />
-        </div>
-
-        <div className="xl:col-span-3">
-          <ControlsPanel
-            running={running}
-            busy={busy}
-            onStart={() => runControl('start', 'Start simulation')}
-            onInjectAttack={() => runControl('inject-attack', 'Inject attack')}
-            onTriggerSpread={() => runControl('trigger-spread', 'Trigger spread')}
-            onTriggerCanary={() => runControl('trigger-canary', 'Trigger canary')}
-            onRunDemo={() => runControl('run-demo', 'Run guided demo')}
-            onReset={() => runControl('reset', 'Reset system')}
-          />
-          <PitchPanel
-            eventStats={eventStats}
-            detectionLatencyMs={detectionLatencyMs}
-            containmentLatencyMs={containmentLatencyMs}
-            demoPhase={demoPhase}
-          />
-          <MetricsPanel metrics={metrics} agents={agents} />
-        </div>
-      </main>
+      <AnimatePresence mode="wait">
+        <motion.main
+          key={location.pathname}
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -10 }}
+          transition={{ duration: 0.22 }}
+          className="mt-4"
+        >
+          <Routes location={location}>
+            <Route path="/" element={<MissionControlPage runtime={runtime} />} />
+            <Route path="/network" element={<NetworkPage runtime={runtime} />} />
+            <Route path="/analytics" element={<AnalyticsPage runtime={runtime} />} />
+            <Route path="/operations" element={<OperationsPage runtime={runtime} />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </motion.main>
+      </AnimatePresence>
     </div>
   )
 }
 
-interface StatProps {
-  label: string
-  value: number
-  color: string
+interface RouteLinkProps {
+  item: NavItem
 }
 
-function Stat({ label, value, color }: StatProps) {
+function RouteLink({ item }: RouteLinkProps) {
+  const Icon = item.icon
+
   return (
-    <div className="rounded-md border border-slate-800 bg-slate-950/50 px-3 py-2">
-      <p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">{label}</p>
-      <p className={`font-cyber text-lg ${color}`}>{value}</p>
-    </div>
+    <NavLink
+      to={item.to}
+      className={({ isActive }: NavLinkRenderProps) =>
+        `nav-link ${
+          isActive
+            ? 'border-neonBlue/80 bg-neonBlue/15 text-neonBlue shadow-[0_0_18px_rgba(56,189,248,0.22)]'
+            : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500 hover:text-slate-100'
+        }`
+      }
+      end={item.to === '/'}
+    >
+      <Icon size={14} />
+      <div>
+        <p className="font-cyber text-xs uppercase tracking-[0.14em]">{item.label}</p>
+        <p className="text-[10px] uppercase tracking-[0.12em] text-slate-500">{item.hint}</p>
+      </div>
+    </NavLink>
+  )
+}
+
+interface StatusCardProps {
+  label: string
+  value: number
+  tone: string
+}
+
+function StatusCard({ label, value, tone }: StatusCardProps) {
+  return (
+    <article className="rounded-lg border border-slate-800/85 bg-slate-950/70 px-3 py-2">
+      <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">{label}</p>
+      <p className={`font-cyber text-lg ${tone}`}>{value}</p>
+    </article>
   )
 }
 

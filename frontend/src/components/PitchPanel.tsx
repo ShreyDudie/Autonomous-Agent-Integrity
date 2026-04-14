@@ -29,7 +29,7 @@ export function PitchPanel({ eventStats, detectionLatencyMs, containmentLatencyM
       : eventStats.blockedActions / (eventStats.spreadEvents + eventStats.blockedActions)
 
   return (
-    <section className="panel mt-3 p-4">
+    <section className="panel p-4">
       <header className="mb-4 flex items-center justify-between">
         <h2 className="panel-title">Hackathon Scorecard</h2>
         <span className="text-xs uppercase tracking-[0.2em] text-neonBlue">Judge Lens</span>

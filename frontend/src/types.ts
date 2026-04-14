@@ -35,6 +35,18 @@ export interface MetricPoint {
   quarantined: number
 }
 
+export interface EventStats {
+  messages: number
+  taintEvents: number
+  driftEvents: number
+  canaryEvents: number
+  quarantines: number
+  recoveries: number
+  blockedActions: number
+  spreadEvents: number
+  fairnessAllows: number
+}
+
 export interface SnapshotPayload {
   agents: Agent[]
   edges: LinkEdge[]

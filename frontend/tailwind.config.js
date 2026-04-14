@@ -11,8 +11,8 @@ export default {
         neonAmber: '#f59e0b',
       },
       fontFamily: {
-        cyber: ['Orbitron', 'sans-serif'],
-        terminal: ['Share Tech Mono', 'monospace'],
+        cyber: ['Chakra Petch', 'sans-serif'],
+        terminal: ['IBM Plex Mono', 'monospace'],
       },
       boxShadow: {
         glow: '0 0 18px rgba(56, 189, 248, 0.18)',

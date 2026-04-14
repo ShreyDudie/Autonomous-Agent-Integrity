@@ -18,7 +18,7 @@ export function EventLogs({ logs }: EventLogsProps) {
   const recentLogs = useMemo(() => [...logs].slice(-18).reverse(), [logs])
 
   return (
-    <section className="panel mt-3 h-[300px] p-4">
+    <section className="panel h-[300px] p-4">
       <header className="mb-2 flex items-center justify-between">
         <h2 className="panel-title">Live Event Logs</h2>
         <span className="rounded-full border border-neonBlue/40 bg-neonBlue/10 px-2 py-0.5 text-[10px] uppercase tracking-[0.2em] text-neonBlue">

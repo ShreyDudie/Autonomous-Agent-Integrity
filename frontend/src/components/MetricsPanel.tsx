@@ -39,7 +39,7 @@ export function MetricsPanel({ metrics, agents }: MetricsPanelProps) {
     .sort((a, b) => b.risk - a.risk)
 
   return (
-    <section className="panel mt-3 p-4">
+    <section className="panel p-4">
       <header className="mb-4 flex items-center justify-between">
         <h2 className="panel-title">Risk Analytics</h2>
         <span className="rounded-full border border-neonAmber/40 bg-neonAmber/10 px-2 py-0.5 text-[10px] uppercase tracking-[0.2em] text-neonAmber">
